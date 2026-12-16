@@ -1,7 +1,14 @@
-FROM node:20-alpine as build
+FROM node:20-alpine AS build
+WORKDIR /app
 
-# Add configuration here
+COPY package*.json ./
+RUN npm ci
 
-FROM nginx:1.22.1
+COPY . .
+RUN npm run build
 
-# Add configuration here
+FROM nginx:alpine
+COPY --from=build /app/build /usr/share/nginx/html
+
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]

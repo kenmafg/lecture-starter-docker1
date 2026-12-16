@@ -1,3 +1,11 @@
 FROM node:20-alpine
+WORKDIR /app
 
-# Add configuration here
+COPY package*.json ./
+RUN npm ci
+
+COPY . .
+RUN npm run build
+
+EXPOSE 4001
+CMD ["node", "build/index.js"]
