@@ -1,11 +1,37 @@
-version: "3.9"
-
 services:
+  database:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-secret}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+
   api:
-    # Add configuration here
+    build:
+      context: backend
+      dockerfile: deployment/Dockerfile
+    environment:
+      HTTP_PORT: 4001
+      POSTGRES_HOST: database
+      POSTGRES_PORT: 5432
+      POSTGRES_DATABASE: ${POSTGRES_DB:-postgres}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-secret}
+    ports:
+      - "4001:4001"
+    depends_on:
+      - database
 
   web:
-    # Add configuration here
+    build:
+      context: frontend
+      dockerfile: deployment/Dockerfile
+    ports:
+      - "80:80"
+    depends_on:
+      - api
 
-  database:
-    # Add configuration here
+volumes:
+  db_data:
