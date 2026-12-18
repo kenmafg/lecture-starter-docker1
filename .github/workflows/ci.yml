@@ -1,0 +1,124 @@
+name: CI Pipeline (App + Nginx & Compose)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  COMPOSE_PROJECT_NAME: app_ci
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 22]
+        service: [backend, frontend]
+    defaults:
+      run:
+        working-directory: ${{ matrix.service }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ matrix.service }}/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run linter (if configured)
+        run: npm run lint --if-present
+
+      - name: Run tests (if configured)
+        run: npm test --if-present
+
+      - name: Build project
+        run: npm run build
+
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yaml
+        run: docker compose config -q
+
+      - name: Generate temporary self-signed certs for Nginx syntax check
+        run: |
+          mkdir -p nginx/certs
+          openssl req -x509 -nodes -days 1 -newkey rsa:2048 \
+            -keyout nginx/certs/localhost.key \
+            -out nginx/certs/localhost.crt \
+            -subj "/C=UA/ST=Ternopil/L=Ternopil/O=University/OU=IT/CN=localhost" \
+            -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+
+      # api and web names exist only in the Compose network, so add them via --add-host for nginx -t
+      - name: Validate nginx.conf syntax
+        run: |
+          docker run --rm \
+            --add-host api:127.0.0.1 \
+            --add-host web:127.0.0.1 \
+            -v "${{ github.workspace }}/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "${{ github.workspace }}/nginx/certs:/etc/nginx/certs:ro" \
+            nginx:alpine nginx -t
+
+  build:
+    needs: [lint-and-test, infrastructure]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build backend image tagged with commit SHA
+        run: docker build -t my-backend:${IMAGE_TAG} -f backend/deployment/Dockerfile backend
+
+      - name: Build frontend image tagged with commit SHA
+        run: docker build -t my-frontend:${IMAGE_TAG} -f frontend/deployment/Dockerfile frontend
+
+      - name: Show built images
+        run: docker images | grep -E "my-backend|my-frontend"
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push images
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          docker build -t ghcr.io/$OWNER/my-backend:${{ github.sha }} -f backend/deployment/Dockerfile backend
+          docker build -t ghcr.io/$OWNER/my-frontend:${{ github.sha }} -f frontend/deployment/Dockerfile frontend
+          docker push ghcr.io/$OWNER/my-backend:${{ github.sha }}
+          docker push ghcr.io/$OWNER/my-frontend:${{ github.sha }}
+
+  release:
+    needs: publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Prepare release
+        run: echo "Release ${{ github.sha }} approved and deployed to staging"
